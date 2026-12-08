@@ -1,4 +1,4 @@
-import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
+import { createHmac, createHash, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours (also cleared when browser tab closes)
@@ -12,15 +12,16 @@ interface AttemptRecord {
 
 const failedAttempts = new Map<string, AttemptRecord>();
 
-// Precomputed SHA-256 hash of the default access password (no plaintext password stored in source)
-const DEFAULT_PASSWORD_SHA256 =
-  '95bd4955ae31f6b0dc4ba5c79725bda801f34ec0ce29f1cf9bf74d5bc3fc461d';
+// Precomputed salted scrypt hash of the default access password (no plaintext password stored in source)
+const DEFAULT_PASSWORD_SALT = '4ef863572deeacdc2e11ea34dd9319f4';
+const DEFAULT_PASSWORD_SCRYPT =
+  'acfb80b9edffedf2a1863681ee793d34f04bd0b0b4e89e4aa0bf610b44677bbda706ac17d7e35580b35ca6a3a0455309a01b298197dbfaf9c1cdb680c98886bb';
 
-function getExpectedPasswordHashHex(): string {
+function getSigningSeed(): string {
   if (process.env.APP_PASSWORD && process.env.APP_PASSWORD.length > 0) {
     return createHash('sha256').update(process.env.APP_PASSWORD, 'utf8').digest('hex');
   }
-  return DEFAULT_PASSWORD_SHA256;
+  return DEFAULT_PASSWORD_SCRYPT;
 }
 
 function getSigningSecret(): string {
@@ -28,12 +29,8 @@ function getSigningSecret(): string {
     return process.env.AUTH_SECRET.trim();
   }
   return createHash('sha256')
-    .update(`assurep6-hmac-key::${getExpectedPasswordHashHex()}`)
+    .update(`assurep6-hmac-key::${getSigningSeed()}`)
     .digest('hex');
-}
-
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 function sha256Buffer(value: string): Buffer {
@@ -45,10 +42,13 @@ function constantTimeEquals(a: string, b: string): boolean {
 }
 
 function verifyPassword(inputPassword: string): boolean {
-  const inputHashBuffer = Buffer.from(sha256Hex(inputPassword), 'hex');
-  const expectedHashBuffer = Buffer.from(getExpectedPasswordHashHex(), 'hex');
-  if (inputHashBuffer.length !== expectedHashBuffer.length) return false;
-  return timingSafeEqual(inputHashBuffer, expectedHashBuffer);
+  if (process.env.APP_PASSWORD && process.env.APP_PASSWORD.length > 0) {
+    return timingSafeEqual(sha256Buffer(inputPassword), sha256Buffer(process.env.APP_PASSWORD));
+  }
+  const derivedBuffer = scryptSync(inputPassword, DEFAULT_PASSWORD_SALT, 64);
+  const expectedBuffer = Buffer.from(DEFAULT_PASSWORD_SCRYPT, 'hex');
+  if (derivedBuffer.length !== expectedBuffer.length) return false;
+  return timingSafeEqual(derivedBuffer, expectedBuffer);
 }
 
 function signToken(expiresAtMs: number): string {
